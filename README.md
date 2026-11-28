@@ -2,7 +2,25 @@
 
 A little Claude guy on your MacBook Touch Bar that shows what Claude Code is doing!
 
-## What it shows
+## 🔥 Phoenix edition
+
+This fork swaps the Claude mascot for a **pixel phoenix** with a living flame tail.
+Forked from [nokzon/touchbar-claude](https://github.com/nokzon/touchbar-claude): all credit for the app, hooks and original mascot goes there.
+
+![Phoenix preview](docs/phoenix-preview.png)
+
+| Mood | What the phoenix does |
+| --- | --- |
+| **Ready** | Perches, dozes off (zzz), wakes, and flies low across the bar |
+| **Building** | Draws breath and breathes fire |
+| **Needs you** | Hops and flaps with a flashing **!** |
+| **Done** | Bursts into flame, falls to ash, and rises again |
+
+Want the original Claude mascot back? In `Sources/Mascot.swift` change `Renderer.character = .phoenix` to `.claude`, then run `./build.sh` and reopen the app.
+
+**Requirements:** a MacBook Pro with a Touch Bar, [Claude Code](https://claude.com/claude-code), and the Xcode Command Line Tools (`xcode-select --install`). Install below as usual: it builds on your own Mac.
+
+## What it shows (original Claude mascot)
 
 #### Ready
 <img width="1085" height="30" alt="Touch Bar Shot 2026-11-20 at 5 11 59 PM" src="https://github.com/user-attachments/assets/058f16f5-76c1-4f45-9292-b77e7c42cda8" />

@@ -359,7 +359,7 @@ private func flagCells(_ shape: FlagShape) -> [(Int, Int)] {
 
 /// How far up the view reaches: zooms out for the flag so the pole fits in the 30 pt bar.
 private func viewTop(_ sc: Scene) -> CGFloat {
-    guard sc.mood == .done else { return G.viewTop }
+    guard sc.mood == .done, Renderer.character == .claude else { return G.viewTop }
     let celebrateTop: CGFloat = -80     // room for the reaching hand and the confetti
     if sc.t <= celebrateDuration { return celebrateTop }
     return CGFloat(lerp(Double(celebrateTop), -38, power2InOut(seg(sc.t - celebrateDuration, 0, 0.35))))
@@ -377,7 +377,7 @@ enum Renderer {
         let x0: CGFloat = (compact ? bounds.minX + 2 + 10 * s0 : bounds.minX + 8 + 22 * s0) + keepCentre
 
         if !compact {
-            drawText(scene, x: bounds.minX + 8 + 22 * s0 + 206 * s0 + 10, maxX: bounds.maxX - 6, bounds: bounds)
+            drawText(scene, x: bounds.minX + 8 + 22 * s0 + stageUnits * s0 + 10, maxX: bounds.maxX - 6, bounds: bounds)
         }
 
         c.saveGState()
@@ -388,7 +388,11 @@ enum Renderer {
         c.restoreGState()
     }
 
+    /// Which character to draw: .phoenix (pixel phoenix) or .claude (the original mascot).
+    static var character: MascotCharacter = .phoenix
+
     private static func drawStage(_ c: CGContext, _ sc: Scene, compact: Bool) {
+        if character == .phoenix { drawPhoenixStage(c, sc, compact: compact); return }
         let t = sc.t
         switch sc.mood {
         case .idle:
@@ -769,3 +773,532 @@ enum Renderer {
                  options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
     }
 }
+
+// MARK: - Phoenix character
+//
+// A pixel phoenix. Body, legs and wings come from small sprite grids (one character = one
+// pixel); the flaming tail, fire breath, fireball and ash are drawn procedurally. It faces
+// right with its feet on the ground line. Each mood picks a pose plus the effects around it:
+//   idle    perch, doze off (zzz), wake, fly low across the bar, land; then back again
+//   working draw breath, then breathe fire to the right
+//   waiting hop and flap with a flashing "!"
+//   done    burst into flame, fall to ash, explode and rise again (rebirth), then land proudly
+
+enum MascotCharacter { case phoenix, claude }
+
+private enum PX {
+    static let P: CGFloat = 6.5                      // units per pixel
+    static let cols: CGFloat = 22, rows: CGFloat = 14
+    static let ox: CGFloat = 16                      // sprite column 0 (the tail reaches ~4 columns further left)
+    static let oy: CGFloat = G.ground - rows * P     // sprite top, so the feet touch the ground
+    static let eye = (col: 17, row: 4)
+    static let palette: [Character: CGColor] = [
+        "R": rgb(0xE8432E),   // red plumage
+        "D": rgb(0xB0281C),   // dark red shading
+        "O": rgb(0xF5862A),   // orange
+        "Y": rgb(0xFFC93C),   // yellow flame
+        "W": rgb(0xFFF1C9),   // white-hot
+        "K": rgb(0xF2B233),   // beak and legs
+        "a": rgb(0x4E4741),   // ash
+        "b": rgb(0x766D65),
+        "c": rgb(0x9C9188),
+    ]
+    static func col(_ ch: Character) -> CGColor { palette[ch]! }
+
+    static let body: [String] = [
+        "..........Y..Y",
+        "...........OO.O",
+        ".............OOOO",
+        "..............RRRRR",
+        ".............RRRRRRKK",
+        ".............RRRRRRK",
+        "..............RRRR",
+        ".............RRRR",
+        "..........RRRRRRR",
+        "........DRRRRRRRR",
+        ".......DDRRRRRRR",
+        "........DDRRRRR",
+    ]
+    static let legs: [(Int, String)] = [(12, "..........K..K"), (13, "..........KK.KK")]
+
+    enum Wing: Int { case fold, up, mid, down }
+    static let wings: [[(Int, String)]] = [
+        // fold
+        [(8, "...........OOOO"), (9, "..........OYYYO"), (10, ".........OOYOO"), (11, "........OYO")],
+        // up
+        [(1, ".......Y"), (2, "......YO..Y"), (3, ".......OO.O"), (4, "........OOYO"), (5, ".........OYOO"),
+         (6, "..........OYOO"), (7, "...........OOOO"), (8, "............OOO")],
+        // mid
+        [(6, "....Y.Y"), (7, "....YOOOOO"), (8, ".....OYYOOOOOO"), (9, ".......OOOOOO")],
+        // down
+        [(9, "...........OOOO"), (10, "..........OYYOO"), (11, "........OOYOO"), (12, ".......OYOY"), (13, "......Y.Y")],
+    ]
+    static let flap: [Wing] = [.up, .mid, .down, .mid]
+
+    /// Top filled row of the body in each column (for flames licking over it).
+    static let bodyTop: [Int: Int] = {
+        var m: [Int: Int] = [:]
+        for (r, line) in body.enumerated() {
+            for (c, ch) in line.enumerated() where ch != "." && m[c] == nil { m[c] = r }
+        }
+        return m
+    }()
+}
+
+/// Pixels collected per colour and filled in one go (no seams between touching pixels).
+private struct Cells {
+    var byColor: [Character: [CGRect]] = [:]
+    mutating func add(_ col: Double, _ row: Double, _ ch: Character, size: Double = 1) {
+        let P = Double(PX.P)
+        byColor[ch, default: []].append(CGRect(x: col * P, y: row * P, width: size * P + 0.2, height: size * P + 0.2))
+    }
+    mutating func grid(_ rows: [(Int, String)]) {
+        for (r, line) in rows {
+            for (i, ch) in line.enumerated() where ch != "." { add(Double(i), Double(r), ch) }
+        }
+    }
+    func fill(_ c: CGContext) {
+        for ch in byColor.keys.sorted() {
+            guard let col = PX.palette[ch], let rects = byColor[ch] else { continue }
+            c.setFillColor(col); c.beginPath(); c.addRects(rects); c.fillPath()
+        }
+    }
+}
+
+private enum PEyes { case open, closed, happy }
+
+private struct PhoenixPose {
+    var gx: CGFloat = 0, gy: CGFloat = 0
+    var facing: CGFloat = 1                // 1 = right, -1 = left
+    var wing: PX.Wing = .fold
+    var legs = true
+    var eyes: PEyes = .open
+    var squash: CGFloat = 1                // vertical squash from the feet (breathing, landing)
+    var scale: CGFloat = 1                 // whole-bird scale from the feet (rebirth)
+    var flame: Double = 1                  // tail fire intensity
+    var engulf: Double = 0                 // flames covering the body (rebirth)
+    var hidden = false
+}
+
+private func flapWing(_ t: Double, _ frame: Double) -> PX.Wing { PX.flap[Int(max(0, t) / frame) % PX.flap.count] }
+private func isBlink(_ t: Double) -> Bool { fmod(t, 3.3) > 3.15 }
+
+// MARK: Idle: perch, doze, wake, fly across, land (then the same back the other way)
+
+private let pRest = 2.6, pSleep = 4.2, pWake = 0.6, pFly = 1.9, pLand = 0.8
+private let pHalf = pRest + pSleep + pWake + pFly + pLand
+private let pTravel: CGFloat = 78
+
+/// The pose, plus how long it has been asleep (for the zzz), if it is.
+private func phoenixIdle(_ t: Double) -> (PhoenixPose, Double?) {
+    var p = PhoenixPose()
+    let lt = fmod(t, pHalf * 2)
+    let back = lt >= pHalf
+    var u = back ? lt - pHalf : lt
+    let dir: CGFloat = back ? -1 : 1
+    let start: CGFloat = back ? pTravel : 0
+    p.gx = start
+    p.facing = dir
+    p.squash = 1 + 0.025 * CGFloat(sin(t * 2 * .pi / 2.6))
+    if u < pRest {
+        if isBlink(t) { p.eyes = .closed }
+        return (p, nil)
+    }
+    u -= pRest
+    if u < pSleep {                                  // dozing: eyes shut, slow deep breaths, low flame
+        p.eyes = .closed
+        p.flame = 0.4
+        p.squash = 1 + 0.04 * CGFloat(sin(u * 2 * .pi / 2.1))
+        p.gy = CGFloat(3 * power2Out(seg(u, 0, 0.5)))
+        return (p, u)
+    }
+    u -= pSleep
+    if u < pWake {                                   // wake with a start and shake the wings out
+        p.gy = CGFloat(3 * (1 - power2Out(seg(u, 0, 0.15))))
+        if u > 0.15 { p.wing = flapWing(u - 0.15, 0.1) }
+        p.flame = 0.4 + 0.9 * seg(u, 0, pWake)
+        return (p, nil)
+    }
+    u -= pWake
+    if u < pFly {                                    // low flight across, gliding in the middle
+        let k = u / pFly
+        p.gx = start + dir * pTravel * CGFloat(power2InOut(k))
+        p.gy = CGFloat(-12 * sin(.pi * k))
+        p.legs = k < 0.08 || k > 0.92
+        p.wing = (k > 0.42 && k < 0.62) ? .mid : flapWing(u, 0.08)
+        p.flame = 1.4
+        return (p, nil)
+    }
+    u -= pFly
+    p.gx = start + dir * pTravel                     // landed
+    if u < 0.15 { p.squash = 0.93; p.wing = .mid }
+    if isBlink(t) { p.eyes = .closed }
+    return (p, nil)
+}
+
+// MARK: Working: draw breath, then breathe fire
+
+private let firePeriod = 1.4, fireStart = 0.32, fireEnd = 1.05
+
+private func phoenixWorking(_ t: Double) -> PhoenixPose {
+    var p = PhoenixPose()
+    p.flame = 1.3
+    let u = fmod(t, firePeriod)
+    if u < fireStart {                               // rear back, chest up, wings raised
+        let k = power2Out(u / fireStart)
+        p.gx = CGFloat(-5 * k); p.squash = 1 + 0.05 * CGFloat(k); p.wing = .up
+    } else if u < fireEnd {                          // lunge and breathe fire, wings beating
+        p.gx = CGFloat(lerp(-5, 2, power2Out(seg(u, fireStart, fireStart + 0.08))))
+        p.squash = 0.97
+        p.wing = flapWing(u - fireStart, 0.09)
+        p.flame = 1.7
+    } else {
+        p.gx = CGFloat(2 * (1 - power2Out(seg(u, fireEnd, firePeriod))))
+        if isBlink(t) { p.eyes = .closed }
+    }
+    return p
+}
+
+// MARK: Waiting: hop and flap to get your attention
+
+private func phoenixWaiting(_ t: Double) -> PhoenixPose {
+    var p = PhoenixPose()
+    p.flame = 1.3
+    let u = fmod(t, 0.8)
+    if u < 0.4 {
+        let k = u / 0.4
+        p.gy = CGFloat(-13 * sin(.pi * k))
+        p.wing = k < 0.5 ? .up : .mid
+    } else if u < 0.5 {
+        p.wing = .down; p.squash = 0.92
+    }
+    return p
+}
+
+// MARK: Done: rebirth
+
+private let rbIgnite = 0.7, rbCollapse = 1.25, rbBurst = 1.8, rbRise = 2.25, rbSoar = 3.1
+
+private func phoenixDone(_ t: Double) -> PhoenixPose {
+    var p = PhoenixPose()
+    if t < rbIgnite {                                // catches fire from the tail up
+        p.engulf = seg(t, 0, rbIgnite)
+        p.flame = 1.5 + p.engulf
+        p.wing = t < 0.25 ? .mid : .up
+        p.eyes = .closed
+        p.squash = 1 - 0.08 * CGFloat(p.engulf)
+    } else if t < rbBurst {                          // only the fireball and ash are left
+        p.hidden = true
+    } else if t < rbRise {                           // reborn: rises out of the ash, growing
+        let k = power2Out(seg(t, rbBurst, rbRise))
+        p.scale = CGFloat(0.25 + 0.75 * k)
+        p.gy = CGFloat(lerp(4, -12, k))
+        p.wing = .up; p.legs = false; p.eyes = .happy; p.flame = 1.8
+    } else if t < rbSoar {                           // soars, flapping hard
+        p.gy = -12 + CGFloat(3 * sin((t - rbRise) * 2 * .pi / 0.56))
+        p.wing = flapWing(t - rbRise, 0.07)
+        p.legs = false; p.eyes = .happy; p.flame = 1.6
+    } else {                                         // lands and holds the wings up proudly
+        let tf = t - rbSoar
+        let land = power2InOut(seg(tf, 0, 0.35))
+        p.gy = CGFloat(-12 * (1 - land))
+        p.legs = land > 0.5
+        p.eyes = .happy
+        p.flame = 1.2
+        p.wing = tf < 0.35 ? flapWing(tf, 0.07) : .up
+        if tf >= 0.35 && tf < 0.5 { p.squash = 0.92 }
+        if tf >= 0.5 {
+            p.squash = 1 + 0.02 * CGFloat(sin(tf * 2 * .pi / 1.4))
+            if Int(tf / 1.4) % 3 == 2 && fmod(tf, 1.4) < 0.3 { p.wing = flapWing(tf, 0.075) }
+        }
+    }
+    return p
+}
+
+// MARK: Phoenix renderer
+
+extension Renderer {
+    /// Width of the stage (in mascot units) before the text starts.
+    static var stageUnits: CGFloat { character == .phoenix ? 262 : 206 }
+
+    fileprivate static func drawPhoenixStage(_ c: CGContext, _ sc: Scene, compact: Bool) {
+        let t = sc.t
+        c.saveGState()
+        if compact {                                 // the 46 pt tray: a little smaller so it fits
+            c.translateBy(x: 0, y: G.ground); c.scaleBy(x: 0.8, y: 0.8); c.translateBy(x: 0, y: -G.ground)
+        }
+        switch sc.mood {
+        case .idle:
+            var (p, zzz) = phoenixIdle(t)
+            if compact { p.gx = 0; p.facing = 1 }
+            drawPhoenix(c, p, t, embers: zzz == nil ? 5 : 0)
+            if let z = zzz { drawZzz(c, p, z) }
+        case .working:
+            let p = phoenixWorking(t)
+            drawPhoenix(c, p, t, embers: 8)
+            drawFireBreath(c, p, t)
+        case .waiting:
+            drawPhoenix(c, phoenixWaiting(t), t, embers: 6)
+            if !compact { drawAlert(c, t) }
+        case .done:
+            let p = phoenixDone(t)
+            drawRebirth(c, t)
+            if !p.hidden { drawPhoenix(c, p, t, embers: t < rbSoar ? 16 : 6) }
+        }
+        c.restoreGState()
+    }
+
+    private static func drawPhoenix(_ c: CGContext, _ p: PhoenixPose, _ t: Double, embers: Int = 0) {
+        let P = PX.P, w = PX.cols * P, h = PX.rows * P
+        c.saveGState()
+        c.translateBy(x: PX.ox + p.gx, y: PX.oy + p.gy)
+        if p.facing < 0 { c.translateBy(x: w, y: 0); c.scaleBy(x: -1, y: 1) }
+        c.translateBy(x: 12 * P, y: h)               // squash and scale from between the feet
+        c.scaleBy(x: p.scale, y: p.scale * p.squash)
+        c.translateBy(x: -12 * P, y: -h)
+
+        if embers > 0 { drawEmbers(c, t, count: embers) }
+        var tail = Cells(); flameTail(&tail, t, intensity: p.flame); tail.fill(c)
+        var body = Cells()
+        if p.legs { body.grid(PX.legs) }
+        body.grid(PX.body.enumerated().map { ($0.offset, $0.element) })
+        body.fill(c)
+        var wing = Cells(); wing.grid(PX.wings[p.wing.rawValue]); wing.fill(c)
+
+        // Eye: a dark pixel, a thin line when shut, a little ^ when happy.
+        let ex = CGFloat(PX.eye.col) * P, ey = CGFloat(PX.eye.row) * P
+        c.setFillColor(C.eye)
+        switch p.eyes {
+        case .open: c.fill(CGRect(x: ex, y: ey, width: P, height: P))
+        case .closed: c.fill(CGRect(x: ex, y: ey + P * 0.6, width: P, height: P * 0.3))
+        case .happy:
+            let q = P / 3
+            c.fill(CGRect(x: ex + q, y: ey, width: q, height: q))
+            c.fill(CGRect(x: ex, y: ey + q, width: q, height: q * 1.4))
+            c.fill(CGRect(x: ex + 2 * q, y: ey + q, width: q, height: q * 1.4))
+        }
+        if p.engulf > 0 { var fl = Cells(); engulfFlames(&fl, t, p.engulf); fl.fill(c) }
+        c.restoreGState()
+    }
+
+    /// The tail is a ribbon of fire: it droops from the bird's back and curls up at the end,
+    /// ripples, and licks flames upwards (more of them the higher the intensity).
+    private static func flameTail(_ cells: inout Cells, _ t: Double, intensity: Double) {
+        let n = 12
+        let frame = Int(t / 0.09)
+        for k in 0...n {
+            let f = Double(k) / Double(n)
+            let col = 8.0 - Double(k)
+            let wave = 0.6 * sin(t * 7 - Double(k) * 0.75) * f
+            let centre = 10.2 + 1.5 * sin(.pi * f) - 3.4 * pow(f, 3) + wave
+            let half = max(0.45, 1.5 - 1.0 * f) * (0.75 + 0.25 * min(intensity, 1.4))
+            let top = Int((centre - half).rounded()), bottom = max(top, Int((centre + half).rounded()))
+            for r in top...bottom {
+                let edge = r == top || r == bottom
+                let ch: Character
+                if k <= 1 { ch = edge ? "D" : "R" }
+                else if edge { ch = f > 0.55 ? "O" : "R" }
+                else { ch = f > 0.4 ? "Y" : "O" }
+                cells.add(col, Double(r), ch)
+            }
+            var rng = LCG(k &* 131 &+ frame &* 7)
+            let lick = rng.next() * intensity
+            if lick > 0.3 { cells.add(col, Double(top - 1), f > 0.5 ? "Y" : "O") }
+            if lick > 0.75 { cells.add(col, Double(top - 2), "Y") }
+            if lick > 1.2 { cells.add(col + 0.25, Double(top - 3), "W", size: 0.5) }
+        }
+        // Loose flames flicking off the tip.
+        var rng = LCG(frame &* 31 &+ 5)
+        for _ in 0..<Int(2 + 2 * intensity) {
+            let x = 8.0 - Double(n) - 0.5 - 2 * rng.next()
+            let y = 5.5 + 3 * rng.next()
+            cells.add(x, y, rng.next() > 0.5 ? "Y" : "O", size: 0.5)
+        }
+    }
+
+    /// Flames over the whole body while it burns up.
+    private static func engulfFlames(_ cells: inout Cells, _ t: Double, _ e: Double) {
+        let frame = Int(t / 0.07)
+        for (r, line) in PX.body.enumerated() {
+            for (col, ch) in line.enumerated() where ch != "." {
+                var rng = LCG(col &* 53 &+ r &* 7 &+ frame &* 11)
+                let v = rng.next()
+                if v < e * 0.8 { cells.add(Double(col), Double(r), v < e * 0.3 ? "W" : (v < e * 0.55 ? "Y" : "O")) }
+            }
+        }
+        for (col, top) in PX.bodyTop {
+            var rng = LCG(col &* 97 &+ frame &* 13)
+            let hgt = Int(e * (1 + 3.5 * rng.next()))
+            guard hgt > 0 else { continue }
+            for i in 1...hgt { cells.add(Double(col), Double(top - i), i == hgt ? "Y" : "O") }
+        }
+    }
+
+    /// Embers drifting off the tail, rising and fading.
+    private static func drawEmbers(_ c: CGContext, _ t: Double, count: Int) {
+        let life = 0.8
+        for i in 0..<count {
+            let phase = Double(i) / Double(count) * life
+            let cycle = floor((t + phase) / life)
+            let age = (t + phase) - cycle * life
+            var rng = LCG(i &* 977 &+ Int(cycle))
+            let sx = -24 + 45 * rng.next(), sy = 40 + 30 * rng.next()
+            let vx = -(15 + 45 * rng.next()), vy = -(20 + 45 * rng.next())
+            let x = sx + vx * age, y = sy + vy * age
+            let k = age / life
+            let sz: CGFloat = k < 0.4 ? 4 : (k < 0.75 ? 3 : 2)
+            c.setFillColor(PX.col(["Y", "O", "R", "W"][(i + Int(cycle)) % 4]))
+            c.fill(CGRect(x: (x / 2).rounded() * 2, y: (y / 2).rounded() * 2, width: sz, height: sz))
+        }
+    }
+
+    /// A cone of fire from the beak to the right: white-hot, then yellow, orange, red as it cools.
+    private static func drawFireBreath(_ c: CGContext, _ p: PhoenixPose, _ t: Double) {
+        let u = fmod(t, firePeriod)
+        let cycle = Int(t / firePeriod)
+        let bx = Double(PX.ox + p.gx + 21.6 * PX.P), by = Double(PX.oy + p.gy + 4.8 * PX.P)
+        let life = 0.42, n = 48
+        for i in 0..<n {
+            let born = fireStart + (fireEnd - fireStart - 0.05) * Double(i) / Double(n)
+            let age = u - born
+            guard age >= 0, age < life else { continue }
+            var rng = LCG(i &* 389 &+ cycle &* 17)
+            let vx = 190 + 90 * rng.next(), vy = -28 + 56 * rng.next()
+            let x = bx + vx * age, y = by + vy * age - 60 * age * age
+            let k = age / life
+            let sz = CGFloat(3 + 20 * k * (1 - k))
+            let ch: Character = k < 0.15 ? "W" : (k < 0.4 ? "Y" : (k < 0.7 ? "O" : "R"))
+            c.setFillColor(PX.col(ch))
+            c.fill(CGRect(x: CGFloat((x / 2).rounded() * 2) - sz / 2, y: CGFloat((y / 2).rounded() * 2) - sz / 2,
+                          width: sz, height: sz))
+        }
+    }
+
+    /// Flashing pixel "!" beside the head, alternating yellow and red with a little pulse.
+    private static func drawAlert(_ c: CGContext, _ t: Double) {
+        let on = Int(t / 0.2) % 2 == 0
+        let px: CGFloat = 4.5
+        let x = PX.ox + 23.5 * PX.P, y: CGFloat = -14
+        let pulse: CGFloat = on ? 1.15 : 1
+        c.saveGState()
+        c.translateBy(x: x + px, y: y + 3 * px); c.scaleBy(x: pulse, y: pulse); c.translateBy(x: -px, y: -3 * px)
+        c.setFillColor(PX.col(on ? "Y" : "R"))
+        c.fill(CGRect(x: 0, y: 0, width: 2 * px, height: 4 * px))
+        c.fill(CGRect(x: 0, y: 5 * px, width: 2 * px, height: 1.6 * px))
+        if on {                                      // little rays
+            c.setFillColor(PX.col("O"))
+            c.fill(CGRect(x: -2 * px, y: 0.5 * px, width: px, height: px))
+            c.fill(CGRect(x: 3 * px, y: 0.5 * px, width: px, height: px))
+        }
+        c.restoreGState()
+    }
+
+    /// Three pixel z's drifting up from the head while it dozes.
+    private static func drawZzz(_ c: CGContext, _ p: PhoenixPose, _ z: Double) {
+        let headX = PX.ox + p.gx + (p.facing > 0 ? 18 * PX.P : (PX.cols - 18) * PX.P)
+        let glyph = ["####", "..#.", ".#..", "####"]
+        for i in 0..<3 {
+            let zt = z - 0.4 - Double(i) * 0.7
+            guard zt >= 0 else { continue }
+            let ph = fmod(zt, 2.1) / 2.1
+            let px = CGFloat(2.4 + ph * 1.6)
+            let x = headX + p.facing * CGFloat(12 + ph * 44) - 2 * px
+            let y = CGFloat(10 - ph * 30)
+            c.setFillColor(CGColor(srgbRed: 0.78, green: 0.86, blue: 0.97, alpha: CGFloat(1 - ph * 0.7)))
+            for (r, row) in glyph.enumerated() {
+                for (col, ch) in row.enumerated() where ch == "#" {
+                    c.fill(CGRect(x: x + CGFloat(col) * px, y: y + CGFloat(r) * px, width: px, height: px))
+                }
+            }
+        }
+    }
+
+    /// Fireball, ash pile and the burst of rebirth, all in the bird's pixel grid.
+    private static func drawRebirth(_ c: CGContext, _ t: Double) {
+        guard t < rbRise + 0.5 else { return }
+        c.saveGState()
+        c.translateBy(x: PX.ox, y: PX.oy)
+        let cx = 12.5
+        var cells = Cells()
+
+        // Fireball: the burning bird balls up and sinks to the ground, shrinking.
+        if t >= rbIgnite - 0.1 && t < rbCollapse {
+            let k = power2In(seg(t, rbIgnite - 0.1, rbCollapse))
+            let R = 4.6 - 3.0 * k
+            let cy = 8.0 + 4.5 * k
+            var rng = LCG(Int(t / 0.06) &* 19)
+            let ri = Int(R.rounded(.up))
+            for dy in -ri...ri {
+                for dx in -ri...ri {
+                    let d = (Double(dx * dx + dy * dy)).squareRoot() / R
+                    guard d <= 1 + 0.25 * rng.next() else { continue }
+                    let ch: Character = d < 0.4 ? "W" : (d < 0.7 ? "Y" : (d < 0.92 ? "O" : "R"))
+                    cells.add(cx + Double(dx) - 0.5, cy + Double(dy), ch)
+                }
+            }
+            for i in 0..<5 {                         // tongues on top
+                let tx = cx - R + 2 * R * rng.next()
+                cells.add(tx.rounded() - 0.5, cy - R - 1 - Double(i % 2), "Y")
+            }
+        }
+
+        // Ash pile: builds as the fireball lands, glows, then blows away in the burst.
+        let grow = seg(t, rbCollapse - 0.25, rbCollapse + 0.1)
+        let gone = seg(t, rbBurst, rbBurst + 0.35)
+        if grow > 0 && gone < 1 {
+            let frame = Int(t / 0.12)
+            let rowsW: [(Double, Double)] = [(13, 11), (12, 7), (11, 3)]
+            for (row, width) in rowsW {
+                let wNow = (width * grow * (1 - gone)).rounded()
+                guard wNow >= 1 else { continue }
+                var x = cx - wNow / 2
+                while x < cx + wNow / 2 - 0.01 {
+                    var rng = LCG(Int(x * 10) &* 29 &+ Int(row) &* 3 &+ frame &* 101)
+                    let v = rng.next()
+                    let smoulder = t < rbBurst
+                    let ch: Character = smoulder && v < 0.18 ? "O" : (smoulder && v < 0.26 ? "R" : (v < 0.55 ? "a" : (v < 0.85 ? "b" : "c")))
+                    cells.add(x, row, ch)
+                    x += 1
+                }
+            }
+        }
+        cells.fill(c)
+
+        // Embers rising off the ash while it smoulders.
+        if t >= rbCollapse && t < rbBurst {
+            for i in 0..<6 {
+                let life = 0.5
+                let a = fmod(t - rbCollapse + Double(i) * life / 6, life)
+                var rng = LCG(i &* 71 &+ Int((t - rbCollapse + Double(i) * life / 6) / life))
+                let x = (cx - 4 + 8 * rng.next()) * Double(PX.P) + 12 * sin(a * 9)
+                let y = 12.5 * Double(PX.P) - 70 * a
+                c.setFillColor(PX.col(i % 2 == 0 ? "Y" : "O"))
+                c.fill(CGRect(x: CGFloat(x), y: CGFloat(y), width: 3, height: 3))
+            }
+        }
+
+        // Burst: a flash and a ring of fire flying outwards as the phoenix is reborn.
+        if t >= rbBurst && t < rbBurst + 0.5 {
+            let a = t - rbBurst
+            let ox = cx * Double(PX.P), oy = 11.5 * Double(PX.P)
+            if a < 0.1 {
+                c.setFillColor(PX.col("W"))
+                let r = 14 + 120 * a
+                c.fill(CGRect(x: CGFloat(ox - r), y: CGFloat(oy - r * 0.7), width: CGFloat(2 * r), height: CGFloat(1.4 * r)))
+            }
+            for i in 0..<20 {
+                var rng = LCG(i &* 13 &+ 7)
+                let ang = Double(i) / 20 * 2 * .pi + 0.2 * rng.next()
+                let v = 120 + 70 * rng.next()
+                let x = ox + cos(ang) * v * a, y = oy + sin(ang) * v * a * 0.75 + 80 * a * a
+                let k = a / 0.5
+                let sz = CGFloat(6 * (1 - k) + 2)
+                c.setFillColor(PX.col(k < 0.25 ? "W" : (k < 0.5 ? "Y" : (k < 0.75 ? "O" : "R"))))
+                c.fill(CGRect(x: CGFloat(x) - sz / 2, y: CGFloat(y) - sz / 2, width: sz, height: sz))
+            }
+        }
+        c.restoreGState()
+    }
+}
+
+private func power2In(_ x: Double) -> Double { x * x }
