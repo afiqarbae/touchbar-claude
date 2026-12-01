@@ -393,6 +393,7 @@ enum Renderer {
 
     private static func drawStage(_ c: CGContext, _ sc: Scene, compact: Bool) {
         if character == .phoenix { drawPhoenixStage(c, sc, compact: compact); return }
+        if character == .mysyarikat { drawMySyarikatStage(c, sc, compact: compact); return }
         let t = sc.t
         switch sc.mood {
         case .idle:
@@ -784,7 +785,7 @@ enum Renderer {
 //   waiting hop and flap with a flashing "!"
 //   done    burst into flame, fall to ash, explode and rise again (rebirth), then land proudly
 
-enum MascotCharacter { case phoenix, claude }
+enum MascotCharacter { case phoenix, mysyarikat, claude }
 
 private enum PX {
     static let P: CGFloat = 6.5                      // units per pixel
@@ -847,6 +848,7 @@ private enum PX {
 
 /// Pixels collected per colour and filled in one go (no seams between touching pixels).
 private struct Cells {
+    var palette: [Character: CGColor] = PX.palette
     var byColor: [Character: [CGRect]] = [:]
     mutating func add(_ col: Double, _ row: Double, _ ch: Character, size: Double = 1) {
         let P = Double(PX.P)
@@ -859,7 +861,7 @@ private struct Cells {
     }
     func fill(_ c: CGContext) {
         for ch in byColor.keys.sorted() {
-            guard let col = PX.palette[ch], let rects = byColor[ch] else { continue }
+            guard let col = palette[ch], let rects = byColor[ch] else { continue }
             c.setFillColor(col); c.beginPath(); c.addRects(rects); c.fillPath()
         }
     }
@@ -1019,7 +1021,7 @@ private func phoenixDone(_ t: Double) -> PhoenixPose {
 
 extension Renderer {
     /// Width of the stage (in mascot units) before the text starts.
-    static var stageUnits: CGFloat { character == .phoenix ? 262 : 206 }
+    static var stageUnits: CGFloat { character == .phoenix ? 262 : (character == .mysyarikat ? 190 : 206) }
 
     fileprivate static func drawPhoenixStage(_ c: CGContext, _ sc: Scene, compact: Bool) {
         let t = sc.t
@@ -1302,3 +1304,231 @@ extension Renderer {
 }
 
 private func power2In(_ x: Double) -> Double { x * x }
+
+// MARK: - MySyarikat character
+//
+// A chibi pixel figure seen from the front: curly black afro, black glasses, blue skin with
+// blush, a blue shirt with the white three-bar logo. Head, face and shirt come from one grid;
+// the arms are overlays (down, half up, fist up) mirrored for the other side.
+//   idle    breathe, blink, glance left, glasses glint, and now and then a wave
+//   working typing on a laptop, the screen glowing on the glasses
+//   waiting hand up, waving, with a "?"
+//   done    jumping fist pumps with confetti, then holds the fist up proudly
+
+private enum MS {
+    static let P: CGFloat = 6.5
+    static let cols = 18, rows: CGFloat = 14
+    static let ox: CGFloat = 14
+    static let oy: CGFloat = G.ground - rows * P
+    static let palette: [Character: CGColor] = [
+        "H": rgb(0x3A3A42),   // hair (dark grey so it shows on the black bar)
+        "h": rgb(0x6A6A75),   // hair curl highlight
+        "S": rgb(0x3D7BE0),   // skin
+        "s": rgb(0x2C5FBF),   // skin shade
+        "G": rgb(0x0B0B0B),   // glasses frame
+        "E": rgb(0x0E0E14),   // eyes
+        "w": rgb(0xFFFFFF),   // shine
+        "B": rgb(0x86A8F0),   // blush
+        "M": rgb(0x10204F),   // mouth
+        "T": rgb(0x1F47BD),   // shirt
+        "t": rgb(0x17378F),   // shirt shade
+        "L": rgb(0xF2F4F8),   // logo
+        "g": rgb(0x9FD4FF),   // screen glow on the lenses
+        "X": rgb(0xAEB7C4),   // laptop lid
+        "x": rgb(0x7E8794),   // laptop edge
+    ]
+    static let body: [String] = [
+        "....hHHhHHhHHh....",
+        "..hHHhHHhHHhHHhH..",
+        ".HhHHhHHhHHhHHhHh.",
+        ".hHHSSSSSSSSSShHH.",
+        "HhHGGGGGGGGGGGGHhH",
+        "hHHGSSSGSSGSSSGHHh",
+        "HHhGSSSGSSGSSSGhHH",
+        "hHHGGGGGSSGGGGGHHh",
+        ".HhSBSMSSSSMSBShH.",
+        "..hSSSSMMMMSSSSh..",
+        "...sSSSSSSSSSSs...",
+        "..TTTTTTTTTTTTTT..",
+        "..tTTTTTTTTTTTTt..",
+        "..tTTTTTTTTTTTTt..",
+    ]
+    enum Arm { case down, mid, up }
+    static let left: [Arm: [(Int, String)]] = [
+        .down: [(11, "TT"), (12, "TT"), (13, "SS")],
+        .mid: [(7, "SS"), (8, "SS"), (9, "TT"), (10, "TTT"), (11, "TTT")],
+        .up: [(2, "SSS"), (3, "SSS"), (4, "sSS"), (5, "SS"), (6, "SS"), (7, "SS"), (8, "TT"), (9, "TT"), (10, "TTT"), (11, "TTT")],
+    ]
+    static func mirrored(_ rows: [(Int, String)]) -> [(Int, String)] {
+        rows.map { r in (r.0, String(r.1.padding(toLength: cols, withPad: ".", startingAt: 0).reversed())) }
+    }
+    static let right: [Arm: [(Int, String)]] = left.mapValues(mirrored)
+    static let laptop: [(Int, String)] = [
+        (10, "...xXXXXXXXXXXx..."),
+        (11, "...XXXXXXXXXXXX..."),
+        (12, "...XXXXXLXXXXXX..."),
+        (13, "...XXXXXXXXXXXX..."),
+    ]
+}
+
+private enum MSEyes { case open, closed, happy }
+
+private struct MSPose {
+    var gx: CGFloat = 0, gy: CGFloat = 0
+    var squash: CGFloat = 1
+    var lArm: MS.Arm = .down, rArm: MS.Arm = .down
+    var eyes: MSEyes = .open
+    var look: Int = 0                 // -1 = glance left
+    var glint: Double = -1            // 0...1 while a shine sweeps across the glasses
+    var laptop = false
+    var glow = false
+    var typing = 0                    // which hand is tapping
+}
+
+private func msIdle(_ t: Double) -> MSPose {
+    var p = MSPose()
+    p.squash = 1 + 0.02 * CGFloat(sin(t * 2 * .pi / 2.6))
+    if isBlink(t) { p.eyes = .closed }
+    let u = fmod(t, 9.0)
+    if u > 2.2 && u < 3.4 { p.look = -1 }                       // glance left
+    if u > 4.0 && u < 4.35 { p.glint = (u - 4.0) / 0.35 }       // glasses catch the light
+    if u > 6.0 && u < 7.6 {                                      // a friendly wave
+        p.rArm = Int((u - 6.0) / 0.2) % 2 == 0 ? .up : .mid
+        p.eyes = .happy
+    }
+    return p
+}
+
+private func msWorking(_ t: Double) -> MSPose {
+    var p = MSPose()
+    p.laptop = true
+    p.glow = true
+    p.typing = Int(t / 0.12) % 2
+    p.gy = CGFloat(0.8 * sin(t * 2 * .pi / 0.24))
+    if isBlink(t) { p.eyes = .closed }
+    if fmod(t, 5.0) > 4.2 { p.look = -1 }
+    return p
+}
+
+private func msWaiting(_ t: Double) -> MSPose {
+    var p = MSPose()
+    p.squash = 1 + 0.02 * CGFloat(sin(t * 2 * .pi / 1.6))
+    p.rArm = Int(t / 0.22) % 2 == 0 ? .up : .mid
+    if isBlink(t) { p.eyes = .closed }
+    return p
+}
+
+private func msDone(_ t: Double) -> MSPose {
+    var p = MSPose()
+    if t < celebrateDuration {                                   // jumping fist pumps
+        let u = fmod(t, 0.6), k = u / 0.6
+        p.gy = CGFloat(-12 * max(0, sin(.pi * k * 1.25)))
+        let left = Int(t / 0.6) % 2 == 0
+        p.lArm = left ? .up : .mid
+        p.rArm = left ? .mid : .up
+        p.squash = k > 0.85 ? 0.94 : 1
+        p.eyes = .happy
+    } else {                                                     // the pose from the poster
+        let tf = t - celebrateDuration
+        p.lArm = .up
+        p.squash = 1 + 0.02 * CGFloat(sin(tf * 2 * .pi / 2.0))
+        if isBlink(tf + 1) { p.eyes = .closed }
+        if fmod(tf, 6.0) > 3.0 && fmod(tf, 6.0) < 3.35 { p.glint = (fmod(tf, 6.0) - 3.0) / 0.35 }
+    }
+    return p
+}
+
+extension Renderer {
+    fileprivate static func drawMySyarikatStage(_ c: CGContext, _ sc: Scene, compact: Bool) {
+        let t = sc.t
+        c.saveGState()
+        if compact { c.translateBy(x: 0, y: G.ground); c.scaleBy(x: 0.85, y: 0.85); c.translateBy(x: 0, y: -G.ground) }
+        switch sc.mood {
+        case .idle: drawMS(c, msIdle(t))
+        case .working: drawMS(c, msWorking(t))
+        case .waiting:
+            drawMS(c, msWaiting(t))
+            if !compact { c.saveGState(); c.translateBy(x: 24, y: 2); drawBubble(c, t); c.restoreGState() }
+        case .done:
+            if t < celebrateDuration + 1.2 { drawMSConfetti(c, t) }
+            drawMS(c, msDone(t))
+        }
+        c.restoreGState()
+    }
+
+    private static func drawMS(_ c: CGContext, _ p: MSPose) {
+        let P = MS.P, h = MS.rows * P
+        c.saveGState()
+        c.translateBy(x: MS.ox + p.gx, y: MS.oy + p.gy)
+        c.translateBy(x: 9 * P, y: h); c.scaleBy(x: 1, y: p.squash); c.translateBy(x: -9 * P, y: -h)
+
+        var body = Cells(palette: MS.palette)
+        body.grid(MS.body.enumerated().map { ($0.offset, $0.element) })
+        // Logo: three rounded bars (short, tall, mid) on the chest.
+        for (i, hgt) in [1.1, 1.7, 1.4].enumerated() {
+            body.byColor["L", default: []].append(CGRect(x: (7.55 + Double(i) * 0.8) * Double(P), y: (13.7 - hgt) * Double(P),
+                                                         width: 0.5 * Double(P), height: hgt * Double(P)))
+        }
+        if p.glow { for r in 5...6 { for col in [4, 5, 6, 11, 12, 13] { body.add(Double(col), Double(r), "g") } } }
+        body.fill(c)
+
+        // Eyes inside the lenses (interiors: columns 4-6 and 11-13, rows 5-6).
+        var eyes = Cells(palette: MS.palette)
+        for lens in [4.0, 11.0] {
+            switch p.eyes {
+            case .open:
+                let px = lens + 0.95 + 0.7 * Double(p.look)
+                eyes.add(px, 5.25, "E", size: 1.35)
+                eyes.add(px + 0.75, 5.35, "w", size: 0.45)
+            case .closed:
+                eyes.add(lens, 6.2, "E", size: 0.4); eyes.add(lens + 0.4, 6.2, "E", size: 0.4)
+                eyes.add(lens + 1, 6.2, "E", size: 0.4); eyes.add(lens + 1.4, 6.2, "E", size: 0.4)
+                eyes.add(lens + 2, 6.2, "E", size: 0.4); eyes.add(lens + 2.6, 6.2, "E", size: 0.4)
+            case .happy:
+                eyes.add(lens + 1, 5, "E"); eyes.add(lens, 6, "E"); eyes.add(lens + 2, 6, "E")
+            }
+        }
+        eyes.fill(c)
+        if p.glint >= 0 {                                        // a diagonal shine sweeping across each lens
+            c.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.85))
+            for lens in [4.0, 11.0] {
+                let x = (lens + p.glint * 3) * Double(P)
+                for i in 0..<3 { c.fill(CGRect(x: x + Double(i) * 2.2, y: 7 * Double(P) - Double(i + 1) * 3.6, width: 2.4, height: 3.6)) }
+            }
+        }
+
+        if p.laptop {
+            var lap = Cells(palette: MS.palette)
+            lap.grid(MS.laptop)
+            // Hands tapping at the sides of the lid.
+            lap.add(1.6, p.typing == 0 ? 10.6 : 11, "S"); lap.add(15.4, p.typing == 1 ? 10.6 : 11, "S")
+            lap.fill(c)
+            var sleeves = Cells(palette: MS.palette)
+            sleeves.add(1.6, 12, "T"); sleeves.add(15.4, 12, "T"); sleeves.add(1.6, 13, "T"); sleeves.add(15.4, 13, "T")
+            sleeves.fill(c)
+        } else {
+            var arms = Cells(palette: MS.palette)
+            arms.grid(MS.left[p.lArm]!)
+            arms.grid(MS.right[p.rArm]!)
+            arms.fill(c)
+        }
+        c.restoreGState()
+    }
+
+    /// Confetti in the logo's blues, white and yellow, falling across the bar.
+    private static func drawMSConfetti(_ c: CGContext, _ t: Double) {
+        let colors: [CGColor] = [rgb(0x3D7BE0), rgb(0xFFFFFF), rgb(0xFFC93C), rgb(0x8FC1FF), rgb(0x1F47BD)]
+        for i in 0..<28 {
+            var rng = LCG(i &* 41 &+ 3)
+            let x0 = -10 + 210 * rng.next(), speed = 55 + 45 * rng.next(), delay = 0.6 * rng.next()
+            let a = t - delay
+            guard a >= 0 else { continue }
+            let y = -30 + speed * a
+            guard y < 92 else { continue }
+            let x = x0 + 7 * sin(a * 5 + Double(i))
+            let flip = Int(a / 0.15 + Double(i)) % 2 == 0
+            c.setFillColor(colors[i % colors.count])
+            c.fill(CGRect(x: x, y: y, width: flip ? 5 : 2.5, height: flip ? 3 : 5))
+        }
+    }
+}

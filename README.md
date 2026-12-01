@@ -16,7 +16,19 @@ Forked from [nokzon/touchbar-claude](https://github.com/nokzon/touchbar-claude):
 | **Needs you** | Hops and flaps with a flashing **!** |
 | **Done** | Bursts into flame, falls to ash, and rises again |
 
-Want the original Claude mascot back? In `Sources/Mascot.swift` change `Renderer.character = .phoenix` to `.claude`, then run `./build.sh` and reopen the app.
+### Choosing a character
+
+Three characters are built in. Pick one in `Sources/Mascot.swift` by setting `Renderer.character`, then run `./build.sh` and reopen the app:
+
+| Value | Character |
+| --- | --- |
+| `.phoenix` (default) | The pixel phoenix above |
+| `.mysyarikat` | A pixel figure based on the MySyarikat mascot: types on a laptop while building, waves when it needs you, and raises a fist when done |
+| `.claude` | The original Claude mascot |
+
+![MySyarikat preview](docs/mysyarikat-preview.png)
+
+MySyarikat name, logo and mascot belong to their owner; this pixel version is fan-made.
 
 **Requirements:** a MacBook Pro with a Touch Bar, [Claude Code](https://claude.com/claude-code), and the Xcode Command Line Tools (`xcode-select --install`). Install below as usual: it builds on your own Mac.
 
